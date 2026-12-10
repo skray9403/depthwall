@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">DepthWall</string>
+    <string name="wallpaper_description">Zero-overhead 3-layer depth clock live wallpaper</string>
+</resources>
