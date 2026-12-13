@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -72,16 +71,19 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.skray9403.depthwall.data.ClockStyle
+import com.skray9403.depthwall.data.ShaderPalette
+import com.skray9403.depthwall.data.WallpaperMode
 import com.skray9403.depthwall.ui.components.DepthClockViewport
+import com.skray9403.depthwall.ui.components.LiveWallpaperPreview
 import com.skray9403.depthwall.ui.components.rememberParallaxState
 import com.skray9403.depthwall.wallpaper.DepthWallpaperService
 
 private val ClockColorPresets = listOf(
-    0xFFFFFFFFL, // Pure White
-    0xFFE8F0FEL, // Soft Ice
-    0xFFFFD8E4L, // Rose Tint
-    0xFFD3E3FDL, // Sky Tint
-    0xFFFFE082L  // Warm Gold
+    0xFFFFFFFFL,
+    0xFFE8F0FEL,
+    0xFFFFD8E4L,
+    0xFFD3E3FDL,
+    0xFFFFE082L
 )
 
 @Composable
@@ -91,7 +93,7 @@ fun DepthWallScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val timeState = viewModel.timeState.collectAsStateWithLifecycle()
-    val parallaxState = rememberParallaxState(enabled = uiState.config.parallaxEnabled)
+    val parallaxState = rememberParallaxState(enabled = uiState.isStandByMode && uiState.config.parallaxEnabled)
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -140,13 +142,14 @@ fun DepthWallScreen(
                 PreviewStage(
                     uiState = uiState,
                     timeState = timeState,
-                    parallaxState = parallaxState,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                 )
                 ControlPanel(
                     uiState = uiState,
+                    onModeChange = viewModel::updateWallpaperMode,
+                    onPaletteChange = viewModel::updateShaderPalette,
                     onPickPhoto = {
                         photoPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -154,10 +157,12 @@ fun DepthWallScreen(
                     },
                     onOpenStandBy = { viewModel.setStandByMode(true) },
                     onSetWallpaper = { launchWallpaperPicker(context) },
+                    onTwoStepChange = viewModel::setTwoStepUnlockEnabled,
+                    onSwipeScrubChange = viewModel::setSwipeScrubEnabled,
+                    onShowClockChange = viewModel::setShowWallpaperClock,
                     onClockTopChange = viewModel::updateClockTopRatio,
                     onStyleChange = viewModel::updateClockStyle,
                     onColorChange = viewModel::updateClockColor,
-                    onParallaxChange = viewModel::setParallaxEnabled,
                     modifier = Modifier
                         .weight(1f)
                         .verticalScroll(rememberScrollState())
@@ -170,7 +175,7 @@ fun DepthWallScreen(
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 TopHeaderBar(
                     onOpenStandBy = { viewModel.setStandByMode(true) },
@@ -180,7 +185,6 @@ fun DepthWallScreen(
                 PreviewStage(
                     uiState = uiState,
                     timeState = timeState,
-                    parallaxState = parallaxState,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -188,6 +192,8 @@ fun DepthWallScreen(
 
                 ControlPanel(
                     uiState = uiState,
+                    onModeChange = viewModel::updateWallpaperMode,
+                    onPaletteChange = viewModel::updateShaderPalette,
                     onPickPhoto = {
                         photoPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -195,11 +201,14 @@ fun DepthWallScreen(
                     },
                     onOpenStandBy = { viewModel.setStandByMode(true) },
                     onSetWallpaper = { launchWallpaperPicker(context) },
+                    onTwoStepChange = viewModel::setTwoStepUnlockEnabled,
+                    onSwipeScrubChange = viewModel::setSwipeScrubEnabled,
+                    onShowClockChange = viewModel::setShowWallpaperClock,
                     onClockTopChange = viewModel::updateClockTopRatio,
                     onStyleChange = viewModel::updateClockStyle,
                     onColorChange = viewModel::updateClockColor,
-                    onParallaxChange = viewModel::setParallaxEnabled,
-                    showPrimaryActionsInHeader = true
+                    showPrimaryActionsInHeader = true,
+                    modifier = Modifier.verticalScroll(rememberScrollState())
                 )
             }
         }
@@ -252,7 +261,6 @@ private fun TopHeaderBar(
 private fun PreviewStage(
     uiState: DepthWallUiState,
     timeState: androidx.compose.runtime.State<String>,
-    parallaxState: androidx.compose.runtime.State<androidx.compose.ui.geometry.Offset>,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -268,14 +276,11 @@ private fun PreviewStage(
             tonalElevation = 4.dp
         ) {
             Box(modifier = Modifier.fillMaxSize()) {
-                DepthClockViewport(
-                    bgBitmap = uiState.bgBitmap,
-                    fgCutoutBitmap = uiState.fgBitmap,
+                LiveWallpaperPreview(
+                    config = uiState.config,
+                    rawBgBitmap = uiState.rawBgBitmap,
+                    rawFgBitmap = uiState.rawFgBitmap,
                     timeState = timeState,
-                    clockTopRatio = uiState.config.clockTopRatio,
-                    clockStyle = uiState.config.clockStyle,
-                    clockColor = Color(uiState.config.clockColorArgb),
-                    parallaxState = parallaxState,
                     modifier = Modifier.fillMaxSize()
                 )
 
@@ -311,13 +316,17 @@ private fun PreviewStage(
 @Composable
 private fun ControlPanel(
     uiState: DepthWallUiState,
+    onModeChange: (WallpaperMode) -> Unit,
+    onPaletteChange: (ShaderPalette) -> Unit,
     onPickPhoto: () -> Unit,
     onOpenStandBy: () -> Unit,
     onSetWallpaper: () -> Unit,
+    onTwoStepChange: (Boolean) -> Unit,
+    onSwipeScrubChange: (Boolean) -> Unit,
+    onShowClockChange: (Boolean) -> Unit,
     onClockTopChange: (Float) -> Unit,
     onStyleChange: (ClockStyle) -> Unit,
     onColorChange: (Long) -> Unit,
-    onParallaxChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     showPrimaryActionsInHeader: Boolean = false
 ) {
@@ -328,123 +337,203 @@ private fun ControlPanel(
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                FilledTonalButton(
-                    onClick = onPickPhoto,
-                    shapes = ButtonDefaults.shapesFor(40.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AddPhotoAlternate,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
+                WallpaperMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = uiState.config.wallpaperMode == mode,
+                        onClick = { onModeChange(mode) },
+                        label = { Text(mode.label, maxLines = 1) },
+                        modifier = Modifier.weight(1f)
                     )
-                    Spacer(Modifier.size(8.dp))
-                    Text("Pick photo")
-                }
-
-                if (!showPrimaryActionsInHeader) {
-                    FilledTonalIconButton(onClick = onOpenStandBy) {
-                        Icon(
-                            imageVector = Icons.Rounded.Bedtime,
-                            contentDescription = "StandBy mode"
-                        )
-                    }
-                    Button(
-                        onClick = onSetWallpaper,
-                        shapes = ButtonDefaults.shapesFor(40.dp)
-                    ) {
-                        Text("Apply")
-                    }
                 }
             }
 
-            // Clock vertical position
-            Column {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+            when (uiState.config.wallpaperMode) {
+                WallpaperMode.PHOTO_DEPTH -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalButton(
+                            onClick = onPickPhoto,
+                            shapes = ButtonDefaults.shapesFor(40.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AddPhotoAlternate,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.size(8.dp))
+                            Text("Pick photo")
+                        }
+                        if (!showPrimaryActionsInHeader) {
+                            FilledTonalIconButton(onClick = onOpenStandBy) {
+                                Icon(Icons.Rounded.Bedtime, contentDescription = "StandBy mode")
+                            }
+                            Button(
+                                onClick = onSetWallpaper,
+                                shapes = ButtonDefaults.shapesFor(40.dp)
+                            ) {
+                                Text("Apply")
+                            }
+                        }
+                    }
+                }
+
+                WallpaperMode.AGSL_AURORA -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Shader palette",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ShaderPalette.entries.forEach { palette ->
+                                val selected = uiState.config.shaderPalette == palette
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(palette.accentArgb))
+                                        .border(
+                                            width = if (selected) 2.5.dp else 1.dp,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant
+                                            },
+                                            shape = CircleShape
+                                        )
+                                        .clickable { onPaletteChange(palette) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                WallpaperMode.MONO_KINETIC -> {
                     Text(
-                        text = "Clock height",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "${(uiState.config.clockTopRatio * 100).toInt()}%",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "Pure OLED black vector geometry · 0 bitmaps · drag preview to scrub",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Slider(
-                    value = uiState.config.clockTopRatio,
-                    onValueChange = onClockTopChange,
-                    valueRange = 0.06f..0.40f
-                )
             }
 
-            // Style chips + color swatches
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ClockStyle.entries.forEach { style ->
-                        FilterChip(
-                            selected = uiState.config.clockStyle == style,
-                            onClick = { onStyleChange(style) },
-                            label = { Text(style.label) }
+            ToggleRow(
+                label = "2-step unlock (Wake → Unlock)",
+                checked = uiState.config.twoStepUnlockEnabled,
+                onCheckedChange = onTwoStepChange
+            )
+            ToggleRow(
+                label = "1:1 finger swipe scrub",
+                checked = uiState.config.swipeScrubEnabled,
+                onCheckedChange = onSwipeScrubChange
+            )
+            ToggleRow(
+                label = "Wallpaper clock",
+                checked = uiState.config.showWallpaperClock,
+                onCheckedChange = onShowClockChange
+            )
+
+            AnimatedVisibility(visible = uiState.config.showWallpaperClock) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Clock height",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${(uiState.config.clockTopRatio * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Slider(
+                            value = uiState.config.clockTopRatio,
+                            onValueChange = onClockTopChange,
+                            valueRange = 0.06f..0.40f
                         )
                     }
-                }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ClockColorPresets.forEach { argb ->
-                        val selected = uiState.config.clockColorArgb == argb
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(Color(argb))
-                                .border(
-                                    width = if (selected) 2.5.dp else 1.dp,
-                                    color = if (selected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant
-                                    },
-                                    shape = CircleShape
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ClockStyle.entries.forEach { style ->
+                                FilterChip(
+                                    selected = uiState.config.clockStyle == style,
+                                    onClick = { onStyleChange(style) },
+                                    label = { Text(style.label) }
                                 )
-                                .clickable { onColorChange(argb) }
-                        )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ClockColorPresets.forEach { argb ->
+                                val selected = uiState.config.clockColorArgb == argb
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(argb))
+                                        .border(
+                                            width = if (selected) 2.5.dp else 1.dp,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant
+                                            },
+                                            shape = CircleShape
+                                        )
+                                        .clickable { onColorChange(argb) }
+                                )
+                            }
+                        }
                     }
                 }
-            }
-
-            // Tilt parallax switch
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Tilt parallax",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Switch(
-                    checked = uiState.config.parallaxEnabled,
-                    onCheckedChange = onParallaxChange
-                )
             }
         }
+    }
+}
+
+@Composable
+private fun ToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
     }
 }
 

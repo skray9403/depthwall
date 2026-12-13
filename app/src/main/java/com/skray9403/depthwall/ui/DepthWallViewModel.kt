@@ -1,6 +1,7 @@
 package com.skray9403.depthwall.ui
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -10,6 +11,8 @@ import com.skray9403.depthwall.data.ClockStyle
 import com.skray9403.depthwall.data.DepthConfigStore
 import com.skray9403.depthwall.data.DepthPreprocessor
 import com.skray9403.depthwall.data.DepthWallpaperConfig
+import com.skray9403.depthwall.data.ShaderPalette
+import com.skray9403.depthwall.data.WallpaperMode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +27,8 @@ import java.util.Locale
 data class DepthWallUiState(
     val bgBitmap: ImageBitmap? = null,
     val fgBitmap: ImageBitmap? = null,
+    val rawBgBitmap: Bitmap? = null,
+    val rawFgBitmap: Bitmap? = null,
     val config: DepthWallpaperConfig = DepthWallpaperConfig(),
     val isProcessing: Boolean = false,
     val errorMessage: String? = null,
@@ -54,7 +59,9 @@ class DepthWallViewModel(application: Application) : AndroidViewModel(applicatio
             _uiState.update {
                 it.copy(
                     bgBitmap = layers.bgBitmap.asImageBitmap(),
-                    fgBitmap = layers.fgBitmap.asImageBitmap()
+                    fgBitmap = layers.fgBitmap.asImageBitmap(),
+                    rawBgBitmap = layers.bgBitmap,
+                    rawFgBitmap = layers.fgBitmap
                 )
             }
         }
@@ -77,6 +84,7 @@ class DepthWallViewModel(application: Application) : AndroidViewModel(applicatio
             val result = DepthPreprocessor.processPhotoUri(getApplication(), uri)
             result.onSuccess { layers ->
                 val updatedConfig = _uiState.value.config.copy(
+                    wallpaperMode = WallpaperMode.PHOTO_DEPTH,
                     clockTopRatio = layers.suggestedClockTopRatio,
                     hasCustomWallpaper = true
                 )
@@ -85,6 +93,8 @@ class DepthWallViewModel(application: Application) : AndroidViewModel(applicatio
                     it.copy(
                         bgBitmap = layers.bgBitmap.asImageBitmap(),
                         fgBitmap = layers.fgBitmap.asImageBitmap(),
+                        rawBgBitmap = layers.bgBitmap,
+                        rawFgBitmap = layers.fgBitmap,
                         config = updatedConfig,
                         isProcessing = false
                     )
@@ -100,29 +110,37 @@ class DepthWallViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun updateWallpaperMode(mode: WallpaperMode) {
+        saveConfig { it.copy(wallpaperMode = mode) }
+    }
+
+    fun updateShaderPalette(palette: ShaderPalette) {
+        saveConfig { it.copy(shaderPalette = palette) }
+    }
+
+    fun setTwoStepUnlockEnabled(enabled: Boolean) {
+        saveConfig { it.copy(twoStepUnlockEnabled = enabled) }
+    }
+
+    fun setSwipeScrubEnabled(enabled: Boolean) {
+        saveConfig { it.copy(swipeScrubEnabled = enabled, parallaxEnabled = enabled) }
+    }
+
+    fun setShowWallpaperClock(enabled: Boolean) {
+        saveConfig { it.copy(showWallpaperClock = enabled) }
+    }
+
     fun updateClockTopRatio(ratio: Float) {
         val clamped = ratio.coerceIn(0.06f, 0.45f)
-        val updated = _uiState.value.config.copy(clockTopRatio = clamped)
-        configStore.save(updated)
-        _uiState.update { it.copy(config = updated) }
+        saveConfig { it.copy(clockTopRatio = clamped) }
     }
 
     fun updateClockStyle(style: ClockStyle) {
-        val updated = _uiState.value.config.copy(clockStyle = style)
-        configStore.save(updated)
-        _uiState.update { it.copy(config = updated) }
+        saveConfig { it.copy(clockStyle = style) }
     }
 
     fun updateClockColor(colorArgb: Long) {
-        val updated = _uiState.value.config.copy(clockColorArgb = colorArgb)
-        configStore.save(updated)
-        _uiState.update { it.copy(config = updated) }
-    }
-
-    fun setParallaxEnabled(enabled: Boolean) {
-        val updated = _uiState.value.config.copy(parallaxEnabled = enabled)
-        configStore.save(updated)
-        _uiState.update { it.copy(config = updated) }
+        saveConfig { it.copy(clockColorArgb = colorArgb) }
     }
 
     fun setStandByMode(enabled: Boolean) {
@@ -131,5 +149,11 @@ class DepthWallViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun dismissError() {
         _uiState.update { it.copy(errorMessage = null) }
+    }
+
+    private fun saveConfig(transform: (DepthWallpaperConfig) -> DepthWallpaperConfig) {
+        val updated = transform(_uiState.value.config)
+        configStore.save(updated)
+        _uiState.update { it.copy(config = updated) }
     }
 }

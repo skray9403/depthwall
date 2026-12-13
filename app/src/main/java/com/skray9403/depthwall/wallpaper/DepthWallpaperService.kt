@@ -1,23 +1,24 @@
 package com.skray9403.depthwall.wallpaper
 
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
-import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.RectF
-import android.graphics.Typeface
+import android.os.Bundle
+import android.os.PowerManager
+import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
+import android.view.Choreographer
 import android.view.SurfaceHolder
-import com.skray9403.depthwall.data.ClockStyle
+import androidx.core.content.ContextCompat
 import com.skray9403.depthwall.data.DepthConfigStore
 import com.skray9403.depthwall.data.DepthPreprocessor
 import com.skray9403.depthwall.data.DepthWallpaperConfig
+import com.skray9403.depthwall.data.WallpaperMode
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -26,45 +27,72 @@ class DepthWallpaperService : WallpaperService() {
 
     override fun onCreateEngine(): Engine = DepthEngine()
 
-    inner class DepthEngine : Engine(), SharedPreferences.OnSharedPreferenceChangeListener {
+    inner class DepthEngine : Engine(), Choreographer.FrameCallback {
 
         private lateinit var configStore: DepthConfigStore
-        private var config = DepthWallpaperConfig()
+        private lateinit var keyguardManager: KeyguardManager
+        private lateinit var powerManager: PowerManager
+        private val choreographer: Choreographer by lazy { Choreographer.getInstance() }
+        private val renderer = WallpaperSceneRenderer()
+        private val motion = WallpaperMotionState(initialStage = WallpaperMotionState.STAGE_HOME)
 
+        private var config = DepthWallpaperConfig()
         private var bgBitmap: Bitmap? = null
         private var fgBitmap: Bitmap? = null
 
         private var surfaceWidth = 0
         private var surfaceHeight = 0
-        private var xOffset = 0.5f
         private var isVisible = false
-        private var receiverRegistered = false
+        private var isAnimatingStage = false
+        private var lastFrameNanos = 0L
 
-        private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-        private val clockPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            textAlign = Paint.Align.CENTER
-            fontFeatureSettings = "tnum"
-        }
-        private val destRect = RectF()
+        private var systemReceiverRegistered = false
+        private var timeTickRegistered = false
+
         private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+        private val dateHolder = Date()
+
+        private val systemReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> handleScreenOff()
+                    Intent.ACTION_SCREEN_ON -> handleScreenOn()
+                    Intent.ACTION_USER_PRESENT -> handleUserUnlocked()
+                    DepthConfigStore.ACTION_CONFIG_UPDATED -> reloadConfigAndRedraw()
+                }
+            }
+        }
 
         private val timeTickReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                if (isVisible) drawFrame()
+                if (isVisible && config.showWallpaperClock && !isAnimatingStage) {
+                    drawFrame()
+                }
             }
         }
 
         override fun onCreate(surfaceHolder: SurfaceHolder) {
             super.onCreate(surfaceHolder)
             configStore = DepthConfigStore(applicationContext)
+            keyguardManager = applicationContext.getSystemService(KeyguardManager::class.java)
+            powerManager = applicationContext.getSystemService(PowerManager::class.java)
+
             config = configStore.load()
-            configStore.prefs.registerOnSharedPreferenceChangeListener(this)
-            setOffsetNotificationsEnabled(config.parallaxEnabled)
+            setOffsetNotificationsEnabled(config.swipeScrubEnabled || config.parallaxEnabled)
+
+            val initialStage = if (config.twoStepUnlockEnabled && keyguardManager.isKeyguardLocked) {
+                WallpaperMotionState.STAGE_LOCKSCREEN
+            } else {
+                WallpaperMotionState.STAGE_HOME
+            }
+            motion.setTargetStage(initialStage, instant = true)
+
+            registerSystemReceiver()
         }
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
-            reloadBitmaps()
+            syncBitmapsForMode()
         }
 
         override fun onSurfaceChanged(
@@ -82,17 +110,28 @@ class DepthWallpaperService : WallpaperService() {
         override fun onVisibilityChanged(visible: Boolean) {
             isVisible = visible
             if (visible) {
-                if (!receiverRegistered) {
-                    registerReceiver(timeTickReceiver, IntentFilter(Intent.ACTION_TIME_TICK))
-                    receiverRegistered = true
+                config = configStore.load()
+                setOffsetNotificationsEnabled(config.swipeScrubEnabled || config.parallaxEnabled)
+                syncBitmapsForMode()
+                syncTimeTickReceiver()
+
+                val desiredStage = when {
+                    !config.twoStepUnlockEnabled -> WallpaperMotionState.STAGE_HOME
+                    keyguardManager.isKeyguardLocked -> WallpaperMotionState.STAGE_LOCKSCREEN
+                    else -> WallpaperMotionState.STAGE_HOME
                 }
-                reloadBitmaps()
-                drawFrame()
+                val needsAnim = motion.setTargetStage(
+                    target = desiredStage,
+                    instant = !config.twoStepUnlockEnabled || powerManager.isPowerSaveMode
+                )
+                if (needsAnim) {
+                    startStageAnimation()
+                } else {
+                    drawFrame()
+                }
             } else {
-                if (receiverRegistered) {
-                    runCatching { unregisterReceiver(timeTickReceiver) }
-                    receiverRegistered = false
-                }
+                stopStageAnimation()
+                unregisterTimeTickReceiver()
             }
         }
 
@@ -104,49 +143,199 @@ class DepthWallpaperService : WallpaperService() {
             xPixelOffset: Int,
             yPixelOffset: Int
         ) {
-            this.xOffset = xOffset
-            if (isVisible && config.parallaxEnabled) {
+            if (!config.swipeScrubEnabled && !config.parallaxEnabled) return
+            if (motion.onSwipeChanged(xOffset) && isVisible && !isAnimatingStage) {
                 drawFrame()
             }
         }
 
-        override fun onSharedPreferenceChanged(
-            sharedPreferences: SharedPreferences?,
-            key: String?
-        ) {
-            config = configStore.load()
-            setOffsetNotificationsEnabled(config.parallaxEnabled)
-            reloadBitmaps()
-            if (isVisible) drawFrame()
+        override fun onZoomChanged(zoom: Float) {
+            if (!config.swipeScrubEnabled) return
+            if (motion.onZoomChanged(zoom) && isVisible && !isAnimatingStage) {
+                drawFrame()
+            }
+        }
+
+        override fun onCommand(
+            action: String?,
+            x: Int,
+            y: Int,
+            z: Int,
+            extras: Bundle?,
+            resultRequested: Boolean
+        ): Bundle? {
+            when (action) {
+                "android.wallpaper.goingtosleep" -> handleScreenOff()
+                "android.wallpaper.wakingup" -> handleScreenOn()
+            }
+            return super.onCommand(action, x, y, z, extras, resultRequested)
+        }
+
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!isVisible) {
+                stopStageAnimation()
+                return
+            }
+            val dtSeconds = if (lastFrameNanos == 0L) {
+                0.016f
+            } else {
+                (frameTimeNanos - lastFrameNanos) / 1_000_000_000f
+            }
+            lastFrameNanos = frameTimeNanos
+
+            val stillAnimating = motion.step(dtSeconds)
+            drawFrame()
+
+            if (stillAnimating) {
+                choreographer.postFrameCallback(this)
+            } else {
+                stopStageAnimation()
+            }
         }
 
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             super.onSurfaceDestroyed(holder)
+            stopStageAnimation()
             releaseBitmaps()
         }
 
         override fun onDestroy() {
             super.onDestroy()
-            if (receiverRegistered) {
-                runCatching { unregisterReceiver(timeTickReceiver) }
-                receiverRegistered = false
-            }
-            configStore.prefs.unregisterOnSharedPreferenceChangeListener(this)
+            stopStageAnimation()
+            unregisterTimeTickReceiver()
+            unregisterSystemReceiver()
             releaseBitmaps()
         }
 
-        private fun reloadBitmaps() {
+        private fun handleScreenOff() {
+            stopStageAnimation()
+            if (config.twoStepUnlockEnabled) {
+                motion.onScreenOff()
+            }
+        }
+
+        private fun handleScreenOn() {
+            val shouldAnimate = motion.onScreenOn(
+                isLocked = keyguardManager.isKeyguardLocked,
+                nowMs = SystemClock.elapsedRealtime(),
+                twoStepEnabled = config.twoStepUnlockEnabled,
+                powerSaveMode = powerManager.isPowerSaveMode
+            )
+            if (isVisible) {
+                if (shouldAnimate) startStageAnimation() else drawFrame()
+            }
+        }
+
+        private fun handleUserUnlocked() {
+            val shouldAnimate = motion.onUserUnlocked(
+                nowMs = SystemClock.elapsedRealtime(),
+                twoStepEnabled = config.twoStepUnlockEnabled,
+                powerSaveMode = powerManager.isPowerSaveMode
+            )
+            if (isVisible) {
+                if (shouldAnimate) startStageAnimation() else drawFrame()
+            }
+        }
+
+        private fun reloadConfigAndRedraw() {
+            config = configStore.load()
+            setOffsetNotificationsEnabled(config.swipeScrubEnabled || config.parallaxEnabled)
+            syncBitmapsForMode()
+            if (isVisible) {
+                syncTimeTickReceiver()
+                if (!config.twoStepUnlockEnabled) {
+                    motion.setTargetStage(WallpaperMotionState.STAGE_HOME, instant = true)
+                    stopStageAnimation()
+                }
+                drawFrame()
+            }
+        }
+
+        private fun startStageAnimation() {
+            if (!isVisible) return
+            if (!isAnimatingStage) {
+                isAnimatingStage = true
+                lastFrameNanos = 0L
+                choreographer.postFrameCallback(this)
+            }
+        }
+
+        private fun stopStageAnimation() {
+            if (isAnimatingStage) {
+                isAnimatingStage = false
+                choreographer.removeFrameCallback(this)
+            }
+        }
+
+        private fun registerSystemReceiver() {
+            if (systemReceiverRegistered) return
+            val filter = IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+                addAction(DepthConfigStore.ACTION_CONFIG_UPDATED)
+            }
+            ContextCompat.registerReceiver(
+                applicationContext,
+                systemReceiver,
+                filter,
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            systemReceiverRegistered = true
+        }
+
+        private fun unregisterSystemReceiver() {
+            if (!systemReceiverRegistered) return
+            runCatching { applicationContext.unregisterReceiver(systemReceiver) }
+            systemReceiverRegistered = false
+        }
+
+        private fun syncTimeTickReceiver() {
+            if (config.showWallpaperClock && isVisible) {
+                if (!timeTickRegistered) {
+                    ContextCompat.registerReceiver(
+                        applicationContext,
+                        timeTickReceiver,
+                        IntentFilter(Intent.ACTION_TIME_TICK),
+                        ContextCompat.RECEIVER_NOT_EXPORTED
+                    )
+                    timeTickRegistered = true
+                }
+            } else {
+                unregisterTimeTickReceiver()
+            }
+        }
+
+        private fun unregisterTimeTickReceiver() {
+            if (!timeTickRegistered) return
+            runCatching { applicationContext.unregisterReceiver(timeTickReceiver) }
+            timeTickRegistered = false
+        }
+
+        private fun syncBitmapsForMode() {
+            if (config.wallpaperMode != WallpaperMode.PHOTO_DEPTH) {
+                releaseBitmaps()
+                return
+            }
             val bgFile = DepthPreprocessor.getBgFile(applicationContext)
             val fgFile = DepthPreprocessor.getFgFile(applicationContext)
             if (bgFile.exists() && fgFile.exists()) {
-                val newBg = BitmapFactory.decodeFile(bgFile.absolutePath)
-                val newFg = BitmapFactory.decodeFile(fgFile.absolutePath)
+                val newBg = decodeHardwareBitmap(bgFile.absolutePath)
+                val newFg = decodeHardwareBitmap(fgFile.absolutePath)
                 if (newBg != null && newFg != null) {
                     releaseBitmaps()
                     bgBitmap = newBg
                     fgBitmap = newFg
                 }
             }
+        }
+
+        private fun decodeHardwareBitmap(path: String): Bitmap? {
+            val hwOpts = BitmapFactory.Options().apply {
+                inPreferredConfig = Bitmap.Config.HARDWARE
+            }
+            return runCatching { BitmapFactory.decodeFile(path, hwOpts) }.getOrNull()
+                ?: BitmapFactory.decodeFile(path)
         }
 
         private fun releaseBitmaps() {
@@ -164,64 +353,31 @@ class DepthWallpaperService : WallpaperService() {
                 canvas = holder.lockHardwareCanvas()
                 if (canvas == null) return
 
-                val w = surfaceWidth.toFloat()
-                val h = surfaceHeight.toFloat()
-                val centeredOffset = if (config.parallaxEnabled) (xOffset - 0.5f) else 0f
-                val maxShift = w * 0.03f
-                val overscan = if (config.parallaxEnabled) 1.04f else 1f
-
-                // 1. Background layer
-                val bg = bgBitmap
-                if (bg != null) {
-                    drawScaledLayer(canvas, bg, w, h, overscan, -centeredOffset * maxShift * 0.5f)
+                val timeStr = if (config.showWallpaperClock) {
+                    dateHolder.time = System.currentTimeMillis()
+                    timeFormat.format(dateHolder)
                 } else {
-                    canvas.drawColor(Color.BLACK)
+                    null
                 }
 
-                // 2. Clock layer
-                configureClockPaint(h)
-                val timeStr = timeFormat.format(Date())
-                val clockY = h * config.clockTopRatio - clockPaint.ascent()
-                val clockX = w * 0.5f - centeredOffset * maxShift * 0.9f
-                canvas.drawText(timeStr, clockX, clockY, clockPaint)
-
-                // 3. Foreground cutout layer
-                val fg = fgBitmap
-                if (fg != null) {
-                    drawScaledLayer(canvas, fg, w, h, overscan, -centeredOffset * maxShift * 1.4f)
-                }
+                renderer.draw(
+                    canvas = canvas,
+                    width = surfaceWidth.toFloat(),
+                    height = surfaceHeight.toFloat(),
+                    config = config,
+                    stageProgress = motion.stageProgress,
+                    swipeProgress = motion.swipeProgress,
+                    zoomProgress = motion.zoomProgress,
+                    bgBitmap = bgBitmap,
+                    fgBitmap = fgBitmap,
+                    timeText = timeStr,
+                    forceShowClock = false
+                )
             } finally {
                 if (canvas != null) {
                     holder.unlockCanvasAndPost(canvas)
                 }
             }
-        }
-
-        private fun drawScaledLayer(
-            canvas: Canvas,
-            bitmap: Bitmap,
-            w: Float,
-            h: Float,
-            scale: Float,
-            dx: Float
-        ) {
-            val scaledW = w * scale
-            val scaledH = h * scale
-            val left = (w - scaledW) * 0.5f + dx
-            val top = (h - scaledH) * 0.5f
-            destRect.set(left, top, left + scaledW, top + scaledH)
-            canvas.drawBitmap(bitmap, null, destRect, bitmapPaint)
-        }
-
-        private fun configureClockPaint(screenHeight: Float) {
-            clockPaint.color = config.clockColorArgb.toInt()
-            clockPaint.textSize = screenHeight * 0.135f
-            clockPaint.typeface = when (config.clockStyle) {
-                ClockStyle.EDITORIAL -> Typeface.create("sans-serif-light", Typeface.NORMAL)
-                ClockStyle.BOLD -> Typeface.create("sans-serif-black", Typeface.BOLD)
-                ClockStyle.MONO -> Typeface.create("monospace", Typeface.BOLD)
-            }
-            clockPaint.setShadowLayer(12f, 0f, 4f, Color.argb(70, 0, 0, 0))
         }
     }
 }
