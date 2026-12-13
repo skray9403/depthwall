@@ -20,6 +20,9 @@ class WallpaperMotionState(
     var zoomProgress: Float = initialZoom.coerceIn(0f, 1f)
         private set
 
+    var hasUserScrubbedSwipe: Boolean = false
+        private set
+
     private var screenOnTimestampMs: Long = 0L
     private var decayRate: Float = NORMAL_DECAY_RATE
 
@@ -29,6 +32,7 @@ class WallpaperMotionState(
     fun onScreenOff() {
         stageProgress = STAGE_OFF
         targetStage = STAGE_OFF
+        hasUserScrubbedSwipe = false
         decayRate = NORMAL_DECAY_RATE
     }
 
@@ -39,6 +43,7 @@ class WallpaperMotionState(
         powerSaveMode: Boolean
     ): Boolean {
         screenOnTimestampMs = nowMs
+        hasUserScrubbedSwipe = false
         val desired = if (isLocked && twoStepEnabled) STAGE_LOCKSCREEN else STAGE_HOME
         targetStage = desired
         decayRate = NORMAL_DECAY_RATE
@@ -73,6 +78,9 @@ class WallpaperMotionState(
         val clamped = target.coerceIn(STAGE_OFF, STAGE_HOME)
         targetStage = clamped
         decayRate = NORMAL_DECAY_RATE
+        if (clamped < STAGE_HOME) {
+            hasUserScrubbedSwipe = false
+        }
         if (instant) {
             stageProgress = clamped
             return false
@@ -84,6 +92,16 @@ class WallpaperMotionState(
         val clamped = xOffset.coerceIn(0f, 1f)
         if (abs(clamped - swipeProgress) < INPUT_EPSILON) return false
         swipeProgress = clamped
+        hasUserScrubbedSwipe = true
+        return true
+    }
+
+    fun onTouchDragDelta(normalizedDeltaX: Float): Boolean {
+        if (abs(normalizedDeltaX) < INPUT_EPSILON) return false
+        val next = (swipeProgress + normalizedDeltaX).coerceIn(0f, 1f)
+        if (abs(next - swipeProgress) < INPUT_EPSILON) return false
+        swipeProgress = next
+        hasUserScrubbedSwipe = true
         return true
     }
 
@@ -115,8 +133,8 @@ class WallpaperMotionState(
         const val STAGE_LOCKSCREEN = 0.5f
         const val STAGE_HOME = 1.0f
 
-        private const val NORMAL_DECAY_RATE = 14f
-        private const val FAST_DECAY_RATE = 26f
+        private const val NORMAL_DECAY_RATE = 7.0f
+        private const val FAST_DECAY_RATE = 15.0f
         private const val FAST_UNLOCK_WINDOW_MS = 250L
         private const val SETTLE_EPSILON = 0.002f
         private const val INPUT_EPSILON = 0.0005f

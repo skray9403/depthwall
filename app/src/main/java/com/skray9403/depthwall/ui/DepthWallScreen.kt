@@ -16,6 +16,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +37,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -100,9 +102,13 @@ fun DepthWallScreen(
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null) {
-            viewModel.onPhotoPicked(uri)
-        }
+        if (uri != null) viewModel.onPhotoPicked(uri)
+    }
+
+    val videoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) viewModel.onVideoPicked(uri)
     }
 
     LaunchedEffect(uiState.errorMessage) {
@@ -155,6 +161,11 @@ fun DepthWallScreen(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )
                     },
+                    onPickVideo = {
+                        videoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                        )
+                    },
                     onOpenStandBy = { viewModel.setStandByMode(true) },
                     onSetWallpaper = { launchWallpaperPicker(context) },
                     onTwoStepChange = viewModel::setTwoStepUnlockEnabled,
@@ -197,6 +208,11 @@ fun DepthWallScreen(
                     onPickPhoto = {
                         photoPicker.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    onPickVideo = {
+                        videoPicker.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
                         )
                     },
                     onOpenStandBy = { viewModel.setStandByMode(true) },
@@ -280,6 +296,7 @@ private fun PreviewStage(
                     config = uiState.config,
                     rawBgBitmap = uiState.rawBgBitmap,
                     rawFgBitmap = uiState.rawFgBitmap,
+                    videoFrames = uiState.videoFrames,
                     timeState = timeState,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -301,7 +318,7 @@ private fun PreviewStage(
                         ) {
                             LoadingIndicator()
                             Text(
-                                text = "Segmenting subject…",
+                                text = uiState.processingLabel,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -319,6 +336,7 @@ private fun ControlPanel(
     onModeChange: (WallpaperMode) -> Unit,
     onPaletteChange: (ShaderPalette) -> Unit,
     onPickPhoto: () -> Unit,
+    onPickVideo: () -> Unit,
     onOpenStandBy: () -> Unit,
     onSetWallpaper: () -> Unit,
     onTwoStepChange: (Boolean) -> Unit,
@@ -340,21 +358,22 @@ private fun ControlPanel(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 WallpaperMode.entries.forEach { mode ->
                     FilterChip(
                         selected = uiState.config.wallpaperMode == mode,
                         onClick = { onModeChange(mode) },
-                        label = { Text(mode.label, maxLines = 1) },
-                        modifier = Modifier.weight(1f)
+                        label = { Text(mode.label, maxLines = 1) }
                     )
                 }
             }
 
-            when (uiState.config.wallpaperMode) {
-                WallpaperMode.PHOTO_DEPTH -> {
+            when {
+                uiState.config.wallpaperMode == WallpaperMode.PHOTO_DEPTH -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -365,11 +384,7 @@ private fun ControlPanel(
                             shapes = ButtonDefaults.shapesFor(40.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AddPhotoAlternate,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.size(8.dp))
                             Text("Pick photo")
                         }
@@ -377,24 +392,39 @@ private fun ControlPanel(
                             FilledTonalIconButton(onClick = onOpenStandBy) {
                                 Icon(Icons.Rounded.Bedtime, contentDescription = "StandBy mode")
                             }
-                            Button(
-                                onClick = onSetWallpaper,
-                                shapes = ButtonDefaults.shapesFor(40.dp)
-                            ) {
+                            Button(onClick = onSetWallpaper, shapes = ButtonDefaults.shapesFor(40.dp)) {
                                 Text("Apply")
                             }
                         }
                     }
                 }
 
-                WallpaperMode.AGSL_AURORA -> {
+                uiState.config.wallpaperMode == WallpaperMode.VIDEO_SCRUB -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilledTonalButton(
+                            onClick = onPickVideo,
+                            shapes = ButtonDefaults.shapesFor(40.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.size(8.dp))
+                            Text(if (uiState.videoFrames.isNotEmpty()) "Change video (${uiState.videoFrames.size}f)" else "Pick video")
+                        }
+                    }
+                }
+
+                uiState.config.wallpaperMode.usesShaderPalette -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Shader palette",
+                            text = "GPU palette",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -422,7 +452,7 @@ private fun ControlPanel(
                     }
                 }
 
-                WallpaperMode.MONO_KINETIC -> {
+                else -> {
                     Text(
                         text = "Pure OLED black vector geometry · 0 bitmaps · drag preview to scrub",
                         style = MaterialTheme.typography.bodySmall,

@@ -12,7 +12,9 @@ import com.skray9403.depthwall.data.DepthConfigStore
 import com.skray9403.depthwall.data.DepthPreprocessor
 import com.skray9403.depthwall.data.DepthWallpaperConfig
 import com.skray9403.depthwall.data.ShaderPalette
+import com.skray9403.depthwall.data.VideoFrameBaker
 import com.skray9403.depthwall.data.WallpaperMode
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -20,6 +22,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -29,8 +32,10 @@ data class DepthWallUiState(
     val fgBitmap: ImageBitmap? = null,
     val rawBgBitmap: Bitmap? = null,
     val rawFgBitmap: Bitmap? = null,
+    val videoFrames: List<Bitmap> = emptyList(),
     val config: DepthWallpaperConfig = DepthWallpaperConfig(),
     val isProcessing: Boolean = false,
+    val processingLabel: String = "Processing…",
     val errorMessage: String? = null,
     val isStandByMode: Boolean = false
 )
@@ -49,19 +54,23 @@ class DepthWallViewModel(application: Application) : AndroidViewModel(applicatio
     val timeState: StateFlow<String> = _timeState.asStateFlow()
 
     init {
-        loadInitialLayers()
+        loadInitialAssets()
         startMinuteAlignedClockTicker()
     }
 
-    private fun loadInitialLayers() {
+    private fun loadInitialAssets() {
         viewModelScope.launch {
             val layers = DepthPreprocessor.loadSavedLayersOrSample(getApplication())
+            val frames = withContext(Dispatchers.IO) {
+                VideoFrameBaker.loadBakedFramesSync(getApplication())
+            }
             _uiState.update {
                 it.copy(
                     bgBitmap = layers.bgBitmap.asImageBitmap(),
                     fgBitmap = layers.fgBitmap.asImageBitmap(),
                     rawBgBitmap = layers.bgBitmap,
-                    rawFgBitmap = layers.fgBitmap
+                    rawFgBitmap = layers.fgBitmap,
+                    videoFrames = frames
                 )
             }
         }
@@ -80,7 +89,13 @@ class DepthWallViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun onPhotoPicked(uri: Uri) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isProcessing = true, errorMessage = null) }
+            _uiState.update {
+                it.copy(
+                    isProcessing = true,
+                    processingLabel = "Segmenting subject…",
+                    errorMessage = null
+                )
+            }
             val result = DepthPreprocessor.processPhotoUri(getApplication(), uri)
             result.onSuccess { layers ->
                 val updatedConfig = _uiState.value.config.copy(
@@ -104,6 +119,40 @@ class DepthWallViewModel(application: Application) : AndroidViewModel(applicatio
                     it.copy(
                         isProcessing = false,
                         errorMessage = err.localizedMessage ?: "Failed to segment photo"
+                    )
+                }
+            }
+        }
+    }
+
+    fun onVideoPicked(uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isProcessing = true,
+                    processingLabel = "Baking 24 scrub frames…",
+                    errorMessage = null
+                )
+            }
+            val result = VideoFrameBaker.bakeVideoUri(getApplication(), uri)
+            result.onSuccess { frames ->
+                val updatedConfig = _uiState.value.config.copy(
+                    wallpaperMode = WallpaperMode.VIDEO_SCRUB,
+                    hasCustomVideo = true
+                )
+                configStore.save(updatedConfig)
+                _uiState.update {
+                    it.copy(
+                        videoFrames = frames,
+                        config = updatedConfig,
+                        isProcessing = false
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isProcessing = false,
+                        errorMessage = err.localizedMessage ?: "Failed to process video"
                     )
                 }
             }

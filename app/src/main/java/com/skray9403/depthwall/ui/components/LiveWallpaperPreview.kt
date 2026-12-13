@@ -18,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -39,6 +40,7 @@ fun LiveWallpaperPreview(
     config: DepthWallpaperConfig,
     rawBgBitmap: Bitmap?,
     rawFgBitmap: Bitmap?,
+    videoFrames: List<Bitmap>,
     timeState: State<String>,
     modifier: Modifier = Modifier
 ) {
@@ -48,9 +50,13 @@ fun LiveWallpaperPreview(
     var stageProgress by remember { mutableFloatStateOf(WallpaperMotionState.STAGE_HOME) }
     var targetStage by remember { mutableFloatStateOf(WallpaperMotionState.STAGE_HOME) }
     var swipeProgress by remember { mutableFloatStateOf(0.5f) }
+    var hasUserScrubbed by remember { mutableStateOf(false) }
 
     LaunchedEffect(targetStage, config.twoStepUnlockEnabled) {
         val desired = if (config.twoStepUnlockEnabled) targetStage else WallpaperMotionState.STAGE_HOME
+        if (desired < WallpaperMotionState.STAGE_HOME) {
+            hasUserScrubbed = false
+        }
         val needsAnim = motion.setTargetStage(desired, instant = !config.twoStepUnlockEnabled)
         if (!needsAnim) {
             stageProgress = motion.stageProgress
@@ -77,6 +83,7 @@ fun LiveWallpaperPreview(
                     change.consume()
                     val widthPx = size.width.coerceAtLeast(1).toFloat()
                     swipeProgress = (swipeProgress + dragAmount / widthPx).coerceIn(0f, 1f)
+                    hasUserScrubbed = true
                 }
             }
     ) {
@@ -90,8 +97,10 @@ fun LiveWallpaperPreview(
                     stageProgress = stageProgress,
                     swipeProgress = swipeProgress,
                     zoomProgress = 0f,
+                    hasUserScrubbedSwipe = hasUserScrubbed,
                     bgBitmap = rawBgBitmap,
                     fgBitmap = rawFgBitmap,
+                    videoFrames = videoFrames,
                     timeText = timeState.value,
                     forceShowClock = false
                 )

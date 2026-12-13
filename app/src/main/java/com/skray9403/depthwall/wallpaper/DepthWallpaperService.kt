@@ -13,15 +13,18 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.service.wallpaper.WallpaperService
 import android.view.Choreographer
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import androidx.core.content.ContextCompat
 import com.skray9403.depthwall.data.DepthConfigStore
 import com.skray9403.depthwall.data.DepthPreprocessor
 import com.skray9403.depthwall.data.DepthWallpaperConfig
+import com.skray9403.depthwall.data.VideoFrameBaker
 import com.skray9403.depthwall.data.WallpaperMode
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 class DepthWallpaperService : WallpaperService() {
 
@@ -39,14 +42,19 @@ class DepthWallpaperService : WallpaperService() {
         private var config = DepthWallpaperConfig()
         private var bgBitmap: Bitmap? = null
         private var fgBitmap: Bitmap? = null
+        private var videoFrames: List<Bitmap> = emptyList()
+        private var loadedConfigVersion: Long = -1L
 
         private var surfaceWidth = 0
         private var surfaceHeight = 0
         private var isVisible = false
         private var isAnimatingStage = false
+        private var wasScreenOff = false
         private var lastFrameNanos = 0L
+        private var lastTouchX = 0f
 
         private var systemReceiverRegistered = false
+        private var configReceiverRegistered = false
         private var timeTickRegistered = false
 
         private val timeFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
@@ -58,7 +66,14 @@ class DepthWallpaperService : WallpaperService() {
                     Intent.ACTION_SCREEN_OFF -> handleScreenOff()
                     Intent.ACTION_SCREEN_ON -> handleScreenOn()
                     Intent.ACTION_USER_PRESENT -> handleUserUnlocked()
-                    DepthConfigStore.ACTION_CONFIG_UPDATED -> reloadConfigAndRedraw()
+                }
+            }
+        }
+
+        private val configReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == DepthConfigStore.ACTION_CONFIG_UPDATED) {
+                    reloadConfigAndRedraw()
                 }
             }
         }
@@ -78,6 +93,7 @@ class DepthWallpaperService : WallpaperService() {
             powerManager = applicationContext.getSystemService(PowerManager::class.java)
 
             config = configStore.load()
+            setTouchEventsEnabled(true)
             setOffsetNotificationsEnabled(config.swipeScrubEnabled || config.parallaxEnabled)
 
             val initialStage = if (config.twoStepUnlockEnabled && keyguardManager.isKeyguardLocked) {
@@ -87,12 +103,12 @@ class DepthWallpaperService : WallpaperService() {
             }
             motion.setTargetStage(initialStage, instant = true)
 
-            registerSystemReceiver()
+            registerReceivers()
         }
 
         override fun onSurfaceCreated(holder: SurfaceHolder) {
             super.onSurfaceCreated(holder)
-            syncBitmapsForMode()
+            syncAssetsForMode(forceReload = true)
         }
 
         override fun onSurfaceChanged(
@@ -110,10 +126,24 @@ class DepthWallpaperService : WallpaperService() {
         override fun onVisibilityChanged(visible: Boolean) {
             isVisible = visible
             if (visible) {
-                config = configStore.load()
+                val latest = configStore.load()
+                val changed = latest != config
+                config = latest
                 setOffsetNotificationsEnabled(config.swipeScrubEnabled || config.parallaxEnabled)
-                syncBitmapsForMode()
+                syncAssetsForMode(forceReload = changed || config.configVersion != loadedConfigVersion)
                 syncTimeTickReceiver()
+
+                if (wasScreenOff && config.twoStepUnlockEnabled) {
+                    wasScreenOff = false
+                    val shouldAnimate = motion.onScreenOn(
+                        isLocked = keyguardManager.isKeyguardLocked,
+                        nowMs = SystemClock.elapsedRealtime(),
+                        twoStepEnabled = true,
+                        powerSaveMode = powerManager.isPowerSaveMode
+                    )
+                    if (shouldAnimate) startStageAnimation() else drawFrame()
+                    return
+                }
 
                 val desiredStage = when {
                     !config.twoStepUnlockEnabled -> WallpaperMotionState.STAGE_HOME
@@ -135,6 +165,28 @@ class DepthWallpaperService : WallpaperService() {
             }
         }
 
+        override fun onTouchEvent(event: MotionEvent) {
+            if (!config.swipeScrubEnabled || surfaceWidth <= 0) {
+                super.onTouchEvent(event)
+                return
+            }
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    lastTouchX = event.x
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.x - lastTouchX
+                    if (abs(dx) > 0.5f) {
+                        lastTouchX = event.x
+                        if (motion.onTouchDragDelta(dx / surfaceWidth.toFloat()) && isVisible && !isAnimatingStage) {
+                            drawFrame()
+                        }
+                    }
+                }
+            }
+            super.onTouchEvent(event)
+        }
+
         override fun onOffsetsChanged(
             xOffset: Float,
             yOffset: Float,
@@ -144,7 +196,8 @@ class DepthWallpaperService : WallpaperService() {
             yPixelOffset: Int
         ) {
             if (!config.swipeScrubEnabled && !config.parallaxEnabled) return
-            if (motion.onSwipeChanged(xOffset) && isVisible && !isAnimatingStage) {
+            val hasMultiPages = xOffsetStep > 0f && xOffsetStep < 1f
+            if (hasMultiPages && motion.onSwipeChanged(xOffset) && isVisible && !isAnimatingStage) {
                 drawFrame()
             }
         }
@@ -196,25 +249,30 @@ class DepthWallpaperService : WallpaperService() {
         override fun onSurfaceDestroyed(holder: SurfaceHolder) {
             super.onSurfaceDestroyed(holder)
             stopStageAnimation()
-            releaseBitmaps()
+            releaseAllAssets()
         }
 
         override fun onDestroy() {
             super.onDestroy()
             stopStageAnimation()
             unregisterTimeTickReceiver()
-            unregisterSystemReceiver()
-            releaseBitmaps()
+            unregisterReceivers()
+            releaseAllAssets()
         }
 
         private fun handleScreenOff() {
             stopStageAnimation()
+            wasScreenOff = true
             if (config.twoStepUnlockEnabled) {
                 motion.onScreenOff()
+                if (surfaceWidth > 0 && surfaceHeight > 0) {
+                    runCatching { drawFrame() }
+                }
             }
         }
 
         private fun handleScreenOn() {
+            wasScreenOff = false
             val shouldAnimate = motion.onScreenOn(
                 isLocked = keyguardManager.isKeyguardLocked,
                 nowMs = SystemClock.elapsedRealtime(),
@@ -227,6 +285,7 @@ class DepthWallpaperService : WallpaperService() {
         }
 
         private fun handleUserUnlocked() {
+            wasScreenOff = false
             val shouldAnimate = motion.onUserUnlocked(
                 nowMs = SystemClock.elapsedRealtime(),
                 twoStepEnabled = config.twoStepUnlockEnabled,
@@ -240,7 +299,7 @@ class DepthWallpaperService : WallpaperService() {
         private fun reloadConfigAndRedraw() {
             config = configStore.load()
             setOffsetNotificationsEnabled(config.swipeScrubEnabled || config.parallaxEnabled)
-            syncBitmapsForMode()
+            syncAssetsForMode(forceReload = true)
             if (isVisible) {
                 syncTimeTickReceiver()
                 if (!config.twoStepUnlockEnabled) {
@@ -267,27 +326,41 @@ class DepthWallpaperService : WallpaperService() {
             }
         }
 
-        private fun registerSystemReceiver() {
-            if (systemReceiverRegistered) return
-            val filter = IntentFilter().apply {
-                addAction(Intent.ACTION_SCREEN_OFF)
-                addAction(Intent.ACTION_SCREEN_ON)
-                addAction(Intent.ACTION_USER_PRESENT)
-                addAction(DepthConfigStore.ACTION_CONFIG_UPDATED)
+        private fun registerReceivers() {
+            if (!systemReceiverRegistered) {
+                val sysFilter = IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_USER_PRESENT)
+                }
+                ContextCompat.registerReceiver(
+                    applicationContext,
+                    systemReceiver,
+                    sysFilter,
+                    ContextCompat.RECEIVER_EXPORTED
+                )
+                systemReceiverRegistered = true
             }
-            ContextCompat.registerReceiver(
-                applicationContext,
-                systemReceiver,
-                filter,
-                ContextCompat.RECEIVER_NOT_EXPORTED
-            )
-            systemReceiverRegistered = true
+            if (!configReceiverRegistered) {
+                ContextCompat.registerReceiver(
+                    applicationContext,
+                    configReceiver,
+                    IntentFilter(DepthConfigStore.ACTION_CONFIG_UPDATED),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                configReceiverRegistered = true
+            }
         }
 
-        private fun unregisterSystemReceiver() {
-            if (!systemReceiverRegistered) return
-            runCatching { applicationContext.unregisterReceiver(systemReceiver) }
-            systemReceiverRegistered = false
+        private fun unregisterReceivers() {
+            if (systemReceiverRegistered) {
+                runCatching { applicationContext.unregisterReceiver(systemReceiver) }
+                systemReceiverRegistered = false
+            }
+            if (configReceiverRegistered) {
+                runCatching { applicationContext.unregisterReceiver(configReceiver) }
+                configReceiverRegistered = false
+            }
         }
 
         private fun syncTimeTickReceiver() {
@@ -297,7 +370,7 @@ class DepthWallpaperService : WallpaperService() {
                         applicationContext,
                         timeTickReceiver,
                         IntentFilter(Intent.ACTION_TIME_TICK),
-                        ContextCompat.RECEIVER_NOT_EXPORTED
+                        ContextCompat.RECEIVER_EXPORTED
                     )
                     timeTickRegistered = true
                 }
@@ -312,20 +385,35 @@ class DepthWallpaperService : WallpaperService() {
             timeTickRegistered = false
         }
 
-        private fun syncBitmapsForMode() {
-            if (config.wallpaperMode != WallpaperMode.PHOTO_DEPTH) {
-                releaseBitmaps()
-                return
-            }
-            val bgFile = DepthPreprocessor.getBgFile(applicationContext)
-            val fgFile = DepthPreprocessor.getFgFile(applicationContext)
-            if (bgFile.exists() && fgFile.exists()) {
-                val newBg = decodeHardwareBitmap(bgFile.absolutePath)
-                val newFg = decodeHardwareBitmap(fgFile.absolutePath)
-                if (newBg != null && newFg != null) {
-                    releaseBitmaps()
-                    bgBitmap = newBg
-                    fgBitmap = newFg
+        private fun syncAssetsForMode(forceReload: Boolean) {
+            if (!forceReload && loadedConfigVersion == config.configVersion) return
+            loadedConfigVersion = config.configVersion
+
+            when (config.wallpaperMode) {
+                WallpaperMode.PHOTO_DEPTH -> {
+                    releaseVideoFrames()
+                    val bgFile = DepthPreprocessor.getBgFile(applicationContext)
+                    val fgFile = DepthPreprocessor.getFgFile(applicationContext)
+                    if (bgFile.exists() && fgFile.exists()) {
+                        val newBg = decodeHardwareBitmap(bgFile.absolutePath)
+                        val newFg = decodeHardwareBitmap(fgFile.absolutePath)
+                        if (newBg != null && newFg != null) {
+                            releasePhotoBitmaps()
+                            bgBitmap = newBg
+                            fgBitmap = newFg
+                        }
+                    }
+                }
+
+                WallpaperMode.VIDEO_SCRUB -> {
+                    releasePhotoBitmaps()
+                    val newFrames = VideoFrameBaker.loadBakedFramesSync(applicationContext)
+                    releaseVideoFrames()
+                    videoFrames = newFrames
+                }
+
+                else -> {
+                    releaseAllAssets()
                 }
             }
         }
@@ -338,11 +426,21 @@ class DepthWallpaperService : WallpaperService() {
                 ?: BitmapFactory.decodeFile(path)
         }
 
-        private fun releaseBitmaps() {
+        private fun releasePhotoBitmaps() {
             bgBitmap?.recycle()
             fgBitmap?.recycle()
             bgBitmap = null
             fgBitmap = null
+        }
+
+        private fun releaseVideoFrames() {
+            videoFrames.forEach { if (!it.isRecycled) it.recycle() }
+            videoFrames = emptyList()
+        }
+
+        private fun releaseAllAssets() {
+            releasePhotoBitmaps()
+            releaseVideoFrames()
         }
 
         private fun drawFrame() {
@@ -368,8 +466,10 @@ class DepthWallpaperService : WallpaperService() {
                     stageProgress = motion.stageProgress,
                     swipeProgress = motion.swipeProgress,
                     zoomProgress = motion.zoomProgress,
+                    hasUserScrubbedSwipe = motion.hasUserScrubbedSwipe,
                     bgBitmap = bgBitmap,
                     fgBitmap = fgBitmap,
+                    videoFrames = videoFrames,
                     timeText = timeStr,
                     forceShowClock = false
                 )
