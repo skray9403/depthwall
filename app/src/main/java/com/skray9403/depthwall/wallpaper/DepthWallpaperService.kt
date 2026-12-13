@@ -94,7 +94,7 @@ class DepthWallpaperService : WallpaperService() {
 
             config = configStore.load()
             setTouchEventsEnabled(true)
-            setOffsetNotificationsEnabled(config.swipeScrubEnabled || config.parallaxEnabled)
+            setOffsetNotificationsEnabled(true)
 
             val initialStage = if (config.twoStepUnlockEnabled && keyguardManager.isKeyguardLocked) {
                 WallpaperMotionState.STAGE_LOCKSCREEN
@@ -178,7 +178,7 @@ class DepthWallpaperService : WallpaperService() {
                     val dx = event.x - lastTouchX
                     if (abs(dx) > 0.5f) {
                         lastTouchX = event.x
-                        if (motion.onTouchDragDelta(dx / surfaceWidth.toFloat()) && isVisible && !isAnimatingStage) {
+                        if (motion.onTouchDragDelta(dx / surfaceWidth.toFloat()) && isVisible) {
                             drawFrame()
                         }
                     }
@@ -196,15 +196,16 @@ class DepthWallpaperService : WallpaperService() {
             yPixelOffset: Int
         ) {
             if (!config.swipeScrubEnabled && !config.parallaxEnabled) return
-            val hasMultiPages = xOffsetStep > 0f && xOffsetStep < 1f
-            if (hasMultiPages && motion.onSwipeChanged(xOffset) && isVisible && !isAnimatingStage) {
+            // Always accept launcher xOffset changes (including 2-page launchers where xOffsetStep == 1.0f).
+            // Single-page launchers send a constant xOffset, so onSwipeChanged returns false and preserves touch drag.
+            if (motion.onSwipeChanged(xOffset) && isVisible) {
                 drawFrame()
             }
         }
 
         override fun onZoomChanged(zoom: Float) {
             if (!config.swipeScrubEnabled) return
-            if (motion.onZoomChanged(zoom) && isVisible && !isAnimatingStage) {
+            if (motion.onZoomChanged(zoom) && isVisible) {
                 drawFrame()
             }
         }

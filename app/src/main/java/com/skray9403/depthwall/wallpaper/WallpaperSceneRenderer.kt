@@ -149,7 +149,7 @@ class WallpaperSceneRenderer {
         timeText: String?
     ) {
         val centeredSwipe = swipe - 0.5f
-        val maxShift = w * 0.06f
+        val maxShift = w * 0.11f
 
         val bgScale = 1.0f + stage * 0.11f + zoom * 0.06f
         val fgScale = 1.0f + stage * 0.20f + zoom * 0.12f
@@ -213,11 +213,8 @@ class WallpaperSceneRenderer {
             return
         }
 
-        val normalizedPos = if (stage < 0.98f || !hasUserScrubbedSwipe) {
-            stage
-        } else {
-            swipe
-        }.coerceIn(0f, 1f)
+        val basePos = if (stage < 0.98f || !hasUserScrubbedSwipe) stage else swipe
+        val normalizedPos = (basePos - zoom * 0.65f).coerceIn(0f, 1f)
 
         val lastIdx = frames.lastIndex
         val exact = normalizedPos * lastIdx
