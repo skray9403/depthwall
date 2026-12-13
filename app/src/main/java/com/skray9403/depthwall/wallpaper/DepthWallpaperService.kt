@@ -11,6 +11,7 @@ import android.graphics.Canvas
 import android.os.Bundle
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import android.service.wallpaper.WallpaperService
 import android.view.Choreographer
 import android.view.MotionEvent
@@ -204,6 +205,7 @@ class DepthWallpaperService : WallpaperService() {
         }
 
         override fun onZoomChanged(zoom: Float) {
+            Log.d("DepthWall", "onZoomChanged zoom=$zoom locked=${keyguardManager.isKeyguardLocked} stage=${motion.stageProgress}")
             if (!config.swipeScrubEnabled) return
             if (motion.onZoomChanged(zoom) && isVisible) {
                 drawFrame()
@@ -287,6 +289,11 @@ class DepthWallpaperService : WallpaperService() {
 
         private fun handleUserUnlocked() {
             wasScreenOff = false
+            Log.d("DepthWall", "ACTION_USER_PRESENT zoom=${motion.zoomProgress} stage=${motion.stageProgress}")
+            val scrubbed = (motion.stageProgress + (motion.zoomProgress * 1.35f).coerceIn(0f, 0.5f)).coerceIn(0f, 1f)
+            if (scrubbed > motion.stageProgress) {
+                motion.setTargetStage(scrubbed, instant = true)
+            }
             val shouldAnimate = motion.onUserUnlocked(
                 nowMs = SystemClock.elapsedRealtime(),
                 twoStepEnabled = config.twoStepUnlockEnabled,
@@ -459,14 +466,24 @@ class DepthWallpaperService : WallpaperService() {
                     null
                 }
 
+                val isLocked = keyguardManager.isKeyguardLocked
+                // While on lockscreen, SystemUI streams zoom 1:1 with the unlock swipe / bouncer drag.
+                // Map that zoom directly onto Step 1 -> Step 2 (0.5 -> 1.0) so the transition tracks the finger 1:1.
+                val effectiveStage = if (isLocked && config.twoStepUnlockEnabled && config.swipeScrubEnabled) {
+                    (motion.stageProgress + (motion.zoomProgress * 1.35f).coerceIn(0f, 0.5f)).coerceIn(0f, 1f)
+                } else {
+                    motion.stageProgress
+                }
+                val effectiveZoom = if (isLocked) 0f else motion.zoomProgress
+
                 renderer.draw(
                     canvas = canvas,
                     width = surfaceWidth.toFloat(),
                     height = surfaceHeight.toFloat(),
                     config = config,
-                    stageProgress = motion.stageProgress,
+                    stageProgress = effectiveStage,
                     swipeProgress = motion.swipeProgress,
-                    zoomProgress = motion.zoomProgress,
+                    zoomProgress = effectiveZoom,
                     hasUserScrubbedSwipe = motion.hasUserScrubbedSwipe,
                     bgBitmap = bgBitmap,
                     fgBitmap = fgBitmap,
